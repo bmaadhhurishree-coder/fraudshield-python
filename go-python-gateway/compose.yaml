@@ -1,0 +1,20 @@
+services:
+  scorer:
+    build: ./python
+    environment:
+      SCORER_HOST: "0.0.0.0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  gateway:
+    build: ./go
+    environment:
+      GATEWAY_ADDR: "0.0.0.0:8080"
+      SCORER_URL: "http://scorer:8000"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      scorer:
+        condition: service_healthy
