@@ -1,0 +1,74 @@
+name: Go Python Gateway
+on:
+  push:
+    branches: [go-python-gateway]
+  pull_request:
+    paths:
+      - 'go-python-gateway/**'
+      - '.github/workflows/go-python-gateway.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Go unit tests and vet
+        working-directory: go-python-gateway/go
+        run: |
+          go vet ./...
+          go test -race -v ./...
+      - name: Python unit tests
+        working-directory: go-python-gateway/python
+        run: python -m unittest -v
+      - name: Start services
+        working-directory: go-python-gateway
+        run: docker compose up -d --build --wait
+      - name: End-to-end scoring
+        working-directory: go-python-gateway
+        run: |
+          python - <<'PY'
+          import json, urllib.request, urllib.error, time
+          base = 'http://127.0.0.1:8080'
+          for attempt in range(30):
+              try:
+                  with urllib.request.urlopen(base + '/healthz', timeout=2) as response:
+                      assert response.status == 200
+                  break
+              except OSError:
+                  if attempt == 29:
+                      raise
+                  time.sleep(1)
+          def request(payload):
+              req = urllib.request.Request(base + '/v1/transactions', data=json.dumps(payload).encode(), headers={'Content-Type': 'application/json'})
+              with urllib.request.urlopen(req, timeout=5) as response:
+                  return json.load(response)
+          tx = dict(transaction_id='ci-1', amount_cents=1000, country='US', home_country='US', device_trusted=True)
+          assert request(tx)['decision'] == 'approve'
+          assert request(dict(tx, amount_cents=100000))['decision'] == 'review'
+          blocked = request(dict(tx, amount_cents=250000, country='CA', device_trusted=False))
+          assert blocked['decision'] == 'block' and blocked['risk_score'] == 100
+          try:
+              request(dict(tx, amount_cents=-1))
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 400
+          else:
+              raise AssertionError('Invalid transaction accepted')
+          PY
+      - name: Container logs
+        if: failure()
+        working-directory: go-python-gateway
+        run: docker compose logs --no-color
+      - name: Stop services
+        if: always()
+        working-directory: go-python-gateway
+        run: docker compose down -v
